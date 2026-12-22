@@ -207,7 +207,8 @@ public class JdbcSourceConnector extends SourceConnector {
         taskConfigs.add(taskProps);
       } else {
         log.trace("Found {} tables to process", currentTables.size());
-        int numGroups = Math.min(currentTables.size(), maxTasks);
+        // Only one task may request connector shutdown after all tables are drained.
+        int numGroups = config.isOneShot() ? 1 : Math.min(currentTables.size(), maxTasks);
         List<List<TableId>> tablesGrouped =
             ConnectorUtils.groupPartitions(currentTables, numGroups);
         taskConfigs = new ArrayList<>(tablesGrouped.size());

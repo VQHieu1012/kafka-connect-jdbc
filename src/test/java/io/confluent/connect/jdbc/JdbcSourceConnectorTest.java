@@ -161,6 +161,30 @@ public class JdbcSourceConnectorTest {
   }
 
   @Test
+  public void testOneShotUsesOneTaskForAllTables() throws Exception {
+    props.put("poll.interval.ms", "-1");
+    db.createTable("test1", "id", "INT NOT NULL");
+    db.createTable("test2", "id", "INT NOT NULL");
+    CountDownLatch ready = new CountDownLatch(1);
+    connectorContext.requestTaskReconfiguration();
+    EasyMock.expectLastCall().andAnswer(() -> {
+      ready.countDown();
+      return null;
+    });
+    EasyMock.replay(connectorContext);
+    connector.initialize(connectorContext);
+    connector.start(props);
+    try {
+      assertTrue(ready.await(10, TimeUnit.SECONDS));
+      List<Map<String, String>> configs = connector.taskConfigs(3);
+      assertEquals(1, configs.size());
+      assertEquals(tables("test1", "test2"), configs.get(0).get(JdbcSourceTaskConfig.TABLES_CONFIG));
+    } finally {
+      connector.stop();
+    }
+  }
+
+  @Test
   public void testPartitioningOneTable() throws Exception {
     // Tests simplest case where we have exactly 1 table and also ensures we return fewer tasks
     // if there aren't enough tables for the max # of tasks

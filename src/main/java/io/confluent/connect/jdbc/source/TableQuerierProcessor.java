@@ -29,6 +29,12 @@ public class TableQuerierProcessor {
   private final Boolean shouldRedactSensitiveLogs;
   private CachedConnectionProvider cachedConnectionProvider;
   private final int maxRetriesPerQuerier;
+  private volatile boolean completed;
+
+  boolean completed() {
+    return completed;
+  }
+
   private final Duration timeout = Duration.ofSeconds(90);
 
   public TableQuerierProcessor(
@@ -120,9 +126,14 @@ public class TableQuerierProcessor {
       }
     }
     querier.resetRetryCount();
-    // We are finished processing the results from the current querier, we can reset and send
-    // the querier to the tail of the queue
-    resetAndRequeueHead(querier, false);
+    // Retire successful reads only. SQL retries still requeue the failed querier.
+    if (config.isOneShot() && destination.isRunning()) {
+      querier.reset(time.milliseconds(), false);
+      tableQueue.remove();
+      completed = tableQueue.isEmpty();
+    } else {
+      resetAndRequeueHead(querier, false);
+    }
 
     if (numPolledRecords == 0) {
       log.trace("No updates for {}", querier.toString());

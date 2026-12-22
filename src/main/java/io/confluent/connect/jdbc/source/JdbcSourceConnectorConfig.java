@@ -110,9 +110,13 @@ public class JdbcSourceConnectorConfig extends AbstractConfig {
 
   public static final String POLL_INTERVAL_MS_CONFIG = "poll.interval.ms";
   private static final String POLL_INTERVAL_MS_DOC = "Frequency in ms to poll for new data in "
-                                                     + "each table.";
+      + "each table. Set -1 to read once and stop the connector.";
   public static final int POLL_INTERVAL_MS_DEFAULT = 5000;
   private static final String POLL_INTERVAL_MS_DISPLAY = "Poll Interval (ms)";
+
+  public boolean isOneShot() {
+    return getInt(POLL_INTERVAL_MS_CONFIG) == -1;
+  }
 
   public static final String BATCH_MAX_ROWS_CONFIG = "batch.max.rows";
   private static final String BATCH_MAX_ROWS_DOC =
@@ -1059,6 +1063,7 @@ public class JdbcSourceConnectorConfig extends AbstractConfig {
         POLL_INTERVAL_MS_CONFIG,
         Type.INT,
         POLL_INTERVAL_MS_DEFAULT,
+        ConfigDef.Range.atLeast(-1),
         Importance.HIGH,
         POLL_INTERVAL_MS_DOC,
         CONNECTOR_GROUP,

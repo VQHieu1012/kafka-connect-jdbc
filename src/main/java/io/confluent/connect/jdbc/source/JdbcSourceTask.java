@@ -23,6 +23,12 @@ import org.apache.kafka.connect.source.SourceTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.concurrent.atomic.AtomicLong;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -61,6 +67,10 @@ public class JdbcSourceTask extends SourceTask {
 
   private static final Logger log = LoggerFactory.getLogger(JdbcSourceTask.class);
 
+  private final AtomicLong pending = new AtomicLong();
+  private String oneShotName;
+  private boolean stopRequested;
+
   private Time time;
   private JdbcSourceTaskConfig config;
   private DatabaseDialect dialect;
@@ -94,6 +104,12 @@ public class JdbcSourceTask extends SourceTask {
       throw new ConfigException("Couldn't start JdbcSourceTask due to configuration error", e);
     }
 
+    oneShotName = config.isOneShot() ? properties.get("name") : null;
+    if (config.isOneShot() && (oneShotName == null || oneShotName.trim().isEmpty())) {
+      throw new ConfigException("One-shot mode requires a connector name");
+    }
+    pending.set(0);
+    stopRequested = false;
     List<String> tables = config.getList(JdbcSourceTaskConfig.TABLES_CONFIG);
     Boolean tablesFetched = config.getBoolean(JdbcSourceTaskConfig.TABLES_FETCHED);
     List<String> tableType = config.getList(JdbcSourceConnectorConfig.TABLE_TYPE_CONFIG);
@@ -560,8 +576,15 @@ public class JdbcSourceTask extends SourceTask {
       time.sleep(config.pollLingerMs().toMillis());
       return null;
     }
-    // Get the next batch from the queue
+    // Sample before draining so a concurrent final enqueue cannot look like an empty run.
+    boolean finished = oneShotName != null && tableQuerierProcessor.completed();
     List<SourceRecord> results = engine.poll();
+    if (oneShotName != null && results != null && !results.isEmpty()) {
+      pending.addAndGet(results.size());
+    } else if (finished && engine.isRunning() && !stopRequested && pending.get() == 0) {
+      requestStop(oneShotName);
+      stopRequested = true;
+    }
     if (log.isTraceEnabled()) {
       if (results != null && !results.isEmpty()) {
         SourceRecord lastRecord = results.get(results.size() - 1);
@@ -577,6 +600,39 @@ public class JdbcSourceTask extends SourceTask {
     return results;
   }
 
+
+  @Override
+  public void commitRecord(SourceRecord record, RecordMetadata metadata) {
+    if (oneShotName != null) {
+      pending.decrementAndGet();
+    }
+  }
+
+  String connectUrl() {
+    return System.getProperty("jdbc.source.connect.url", "http://localhost:8083");
+  }
+
+  void requestStop(String name) {
+    try {
+      String path = URLEncoder.encode(name, "UTF-8").replace("+", "%20");
+      URL url = new URL(connectUrl() + "/connectors/" + path + "/stop");
+      HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+      try {
+        connection.setRequestMethod("PUT");
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(10000);
+        int status = connection.getResponseCode();
+        if (status < 200 || status >= 300) {
+          throw new ConnectException("Stop rejected for " + name + " (HTTP " + status + ")");
+        }
+      } finally {
+        connection.disconnect();
+      }
+    } catch (IOException e) {
+      throw new ConnectException("Could not stop connector " + name, e);
+    }
+  }
 
   private Map<ColumnId, ColumnDefinition> describeColumnsForTables(
       Connection conn, String table, List<String> tableType) throws SQLException {
